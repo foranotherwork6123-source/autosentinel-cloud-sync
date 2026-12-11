@@ -1,8 +1,8 @@
 const mqtt = require('mqtt');
+const https = require('https');
 const http = require('http');
 
-// EXACT PROJECT FIREBASE URL
-const FIREBASE_BASE = 'https://firebasedatabase.app';
+const FIREBASE_HOST = 'auto-sentinel-32782-default-rtdb.asia-southeast1.firebasedatabase.app';
 const TOPIC_TELEMETRY = 'autosentinel/indore_car_01/telemetry';
 
 let lastSavedLat = null;
@@ -16,21 +16,40 @@ http.createServer((req, res) => {
   console.log('Health server listening on port', process.env.PORT || 3000);
 });
 
-// 2. Modern Fetch-Based Firebase Sync (Logs exact HTTP status)
-async function sendToFirebase(path, method, payloadObj) {
-  try {
-    const res = await fetch(`${FIREBASE_BASE}${path}`, {
+// 2. Reliable HTTPS Helper (Node built-in https module)
+function sendToFirebase(path, method, payloadObj) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify(payloadObj);
+    const options = {
+      hostname: FIREBASE_HOST,
+      port: 443,
+      path: path,
       method: method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payloadObj)
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body)
+      }
+    };
+
+    const req = https.request(options, (res) => {
+      let respData = '';
+      res.on('data', (chunk) => { respData += chunk; });
+      res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          console.error(`Firebase ${method} ${path} HTTP ${res.statusCode}:`, respData);
+        }
+        resolve(res.statusCode);
+      });
     });
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error(`Firebase ${method} ${path} FAILED (${res.status}):`, errText);
-    }
-  } catch (err) {
-    console.error(`Firebase ${method} Network Error:`, err.message);
-  }
+
+    req.on('error', (err) => {
+      console.error(`Firebase ${method} Error:`, err.message);
+      resolve(0);
+    });
+
+    req.write(body);
+    req.end();
+  });
 }
 
 // 3. Connect to EMQX Broker 24/7
@@ -52,8 +71,8 @@ client.on('message', async (topic, message) => {
     const now = Date.now();
     const enriched = { ...data, timestamp: now };
 
-    // A. Live Telemetry hamesha update karein (PUT)
-    await sendToFirebase('/telemetry.json', 'PUT', enriched);
+    // A. Live Telemetry update karein (PUT)
+    const status = await sendToFirebase('/telemetry.json', 'PUT', enriched);
 
     // B. Trip History mein point save karein jab move ho ya pehla point ho
     const moved =
@@ -62,14 +81,14 @@ client.on('message', async (topic, message) => {
       Math.abs(data.lng - lastSavedLng) > 0.00005 ||
       data.crashAlert === true;
 
-    if (moved) {
+    if (moved && status === 200) {
       lastSavedLat = data.lat;
       lastSavedLng = data.lng;
       const istDate = new Date(now + 5.5 * 3600 * 1000).toISOString().split('T')[0];
       await sendToFirebase(`/tripHistory/${istDate}.json`, 'POST', enriched);
       console.log(`[FIREBASE TRIP SAVED ${istDate}] timestamp=${now}`);
-    } else {
-      console.log(`[FIREBASE LIVE UPDATED] timestamp=${now}`);
+    } else if (status === 200) {
+      console.log(`[FIREBASE LIVE OK] timestamp=${now}`);
     }
   } catch (err) {
     console.error('Payload Parse Error:', err.message);
