@@ -1,0 +1,12 @@
+{
+  "name": "autosentinel-cloud-sync",
+  "version": "1.0.0",
+  "description": "24/7 EMQX MQTT to Firebase Realtime Database & Trip History Sync",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "mqtt": "^5.10.1"
+  }
+}
